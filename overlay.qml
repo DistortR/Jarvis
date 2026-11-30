@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import Quickshell.Wayland
 
 PanelWindow {
@@ -18,6 +19,13 @@ PanelWindow {
     property string reply: ""
     property bool dismissed: false
     property bool expanded: awaitingApproval || reply.length > 0
+    property string displayedReply: ""
+    property var replyCharacters: []
+    property int revealed: 0
+    property int horizontalOffset: 0
+    property int verticalOffset: 0
+    readonly property int centeredLeft: Math.floor(((screen ? screen.width : width) - width) / 2)
+    property bool speaking: phase === "Speaking"
     property bool followingUp: phase === "Listening for follow-up"
 
     onPhaseChanged: {
@@ -27,15 +35,105 @@ PanelWindow {
         }
     }
 
+    onReplyChanged: {
+        typing.stop()
+        replyCharacters = Array.from(reply)
+        revealed = 0
+        revealNext()
+        if (revealed < replyCharacters.length)
+            typing.start()
+    }
+
+    function revealNext() {
+        revealed = Math.min(replyCharacters.length, revealed + Math.max(2, Math.ceil(replyCharacters.length / 20)))
+        displayedReply = replyCharacters.slice(0, revealed).join("")
+    }
+
+    Timer {
+        id: typing
+        interval: 28
+        repeat: true
+        onTriggered: {
+            panel.revealNext()
+            if (panel.revealed >= panel.replyCharacters.length)
+                stop()
+        }
+    }
+
+    component SpeechWave: Row {
+        id: wave
+        spacing: 2
+        height: 22
+        property real cycle: 0
+
+        NumberAnimation on cycle {
+            from: 0
+            to: 2 * Math.PI
+            duration: 720
+            loops: Animation.Infinite
+            running: wave.visible && panel.speaking
+        }
+
+        Repeater {
+            model: 7
+
+            Rectangle {
+                required property int index
+                anchors.verticalCenter: parent.verticalCenter
+                width: 2
+                height: 4 + (17 - 3 * Math.abs(index - 3))
+                    * Math.abs(Math.sin(wave.cycle + index * 0.8))
+                radius: 1
+                color: index === 3 ? "#b8edff" : "#52c9ff"
+            }
+        }
+    }
+
+    component MoveHandle: MouseArea {
+        id: handle
+        property point grabPoint
+        readonly property var monitor: panel.screen ? Hyprland.monitorFor(panel.screen) : null
+        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        onPressed: mouse => {
+            grabPoint = mapToItem(null, mouse.x, mouse.y)
+            cursorPosition.running = true
+        }
+
+        Timer {
+            interval: 25
+            repeat: true
+            running: handle.pressed
+            onTriggered: cursorPosition.running = true
+        }
+
+        Process {
+            id: cursorPosition
+            command: ["hyprctl", "-j", "cursorpos"]
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    if (!handle.pressed || !handle.monitor || !text)
+                        return
+                    const cursor = JSON.parse(text)
+                    panel.horizontalOffset = cursor.x - handle.monitor.x - handle.grabPoint.x - panel.centeredLeft
+                    panel.verticalOffset = handle.monitor.y + panel.screen.height - panel.height
+                                         - cursor.y + handle.grabPoint.y - 52
+                }
+            }
+        }
+    }
+
     visible: awaitingApproval || phase !== "Idle" || (reply.length > 0 && !dismissed)
     implicitWidth: expanded ? 580 : 354
     implicitHeight: expanded ? replyCard.height + 31 : 91
-    anchors.bottom: true
-    margins.bottom: 52
+    anchors { left: true; bottom: true }
+    margins.left: Math.max(0, Math.min((screen ? screen.width : width) - width,
+                                     centeredLeft + horizontalOffset))
+    margins.bottom: Math.max(0, Math.min((screen ? screen.height : height) - height,
+                                       52 + verticalOffset))
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: expanded ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
     WlrLayershell.namespace: "jarvis-status"
 
     FileView {
@@ -90,6 +188,11 @@ PanelWindow {
         command: ["kill", "-USR2", Quickshell.env("JARVIS_PID")]
     }
 
+    Process {
+        id: listenAgain
+        command: ["kill", "-URG", Quickshell.env("JARVIS_PID")]
+    }
+
     Timer {
         interval: 1000
         running: panel.phase === "Listening"
@@ -103,13 +206,15 @@ PanelWindow {
         width: 66
         height: 21
         radius: 10
-        color: "#eb12171f"
-        border.color: "#596578"
+        color: "#b30a2039"
+        border.color: "#397bad"
+
+        MoveHandle { anchors.fill: parent }
 
         Text {
             anchors.centerIn: parent
             text: "JARVIS"
-            color: "#cfe2ff"
+            color: "#ace7ff"
             font.pixelSize: 10
             font.letterSpacing: 1.4
             font.bold: true
@@ -121,15 +226,22 @@ PanelWindow {
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         height: 60
         radius: 14
-        color: "#ef171b22"
-        border.color: "#62728a"
+        color: "#b30b1c31"
+        border.color: "#327db0"
 
         Rectangle {
             anchors { left: parent.left; leftMargin: 15; verticalCenter: parent.verticalCenter }
+            visible: !panel.speaking
             width: 8
             height: 8
             radius: 4
-            color: panel.phase === "Listening" ? "#ff8f91" : "#9dc7ff"
+            color: panel.phase === "Listening" ? "#ff8f91" : "#52c9ff"
+        }
+
+        SpeechWave {
+            anchors { left: parent.left; leftMargin: 8; verticalCenter: parent.verticalCenter }
+            visible: panel.speaking
+            spacing: 1
         }
 
         Column {
@@ -148,7 +260,7 @@ PanelWindow {
             Text {
                 visible: panel.serviceControls
                 text: panel.phase === "Listening" ? "Shift+F1 to send" : "Shift+F1 to silence"
-                color: "#becadc"
+                color: "#a3bfdc"
                 font.pixelSize: 11
             }
         }
@@ -159,7 +271,7 @@ PanelWindow {
             width: 73
             height: 33
             radius: 8
-            color: pointer.containsMouse ? "#445775" : "#303d51"
+            color: pointer.containsMouse ? "#245d88" : "#153954"
 
             Text {
                 anchors.centerIn: parent
@@ -184,14 +296,14 @@ PanelWindow {
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         height: panel.awaitingApproval ? 325 : Math.min(
             Math.floor((panel.screen ? panel.screen.height : 720) * 0.65),
-            Math.ceil(replyText.contentHeight * Math.min(1, 15 / Math.max(1, replyText.lineCount))
+            Math.ceil(replyMeasure.contentHeight * Math.min(1, 15 / Math.max(1, replyMeasure.lineCount))
                       + replyText.topPadding + replyText.bottomPadding
                       + title.height + actions.implicitHeight + 56
                       + (subtitle.visible ? subtitle.height + 4 : 0))
         )
         radius: 14
-        color: "#171b22"
-        border.color: "#62728a"
+        color: "#b30b1c31"
+        border.color: "#327db0"
 
         Text {
             id: title
@@ -203,13 +315,52 @@ PanelWindow {
             font.bold: true
         }
 
+        MoveHandle {
+            anchors { top: parent.top; left: parent.left; right: parent.right; rightMargin: 70 }
+            height: title.y + title.height + 4
+        }
+
+        Button {
+            id: waveformButton
+            anchors { right: parent.right; rightMargin: 12; verticalCenter: title.verticalCenter }
+            width: 44
+            height: 30
+            padding: 0
+            visible: !panel.awaitingApproval && (panel.speaking || enabled)
+            enabled: panel.serviceControls && panel.phase === "Idle" && panel.reply.length > 0
+            Accessible.name: "Listen again"
+            ToolTip.visible: hovered && enabled
+            ToolTip.text: "Listen again"
+            onClicked: listenAgain.running = true
+
+            contentItem: Item {
+                SpeechWave { anchors.centerIn: parent }
+            }
+            background: Rectangle {
+                radius: 8
+                color: !waveformButton.enabled ? "transparent"
+                       : waveformButton.hovered ? "#245d88" : "#153954"
+                border.color: waveformButton.enabled ? "#327db0" : "transparent"
+            }
+        }
+
+        Text {
+            id: replyMeasure
+            visible: false
+            width: Math.max(1, replyText.width - replyText.leftPadding - replyText.rightPadding)
+            text: panel.reply
+            textFormat: Text.MarkdownText
+            wrapMode: Text.Wrap
+            font: replyText.font
+        }
+
         Text {
             id: subtitle
             anchors { top: title.bottom; left: title.left; topMargin: 4 }
             visible: !panel.awaitingApproval && text.length > 0
             text: panel.followingUp ? "Listening…"
                   : panel.phase === "Thinking" || panel.phase === "Transcribing" ? "Thinking…" : ""
-            color: "#becadc"
+            color: "#a3bfdc"
         }
 
         ScrollView {
@@ -229,9 +380,24 @@ PanelWindow {
                 id: replyText
                 width: detailsScroll.availableWidth
                 height: implicitHeight
-                text: panel.awaitingApproval ? panel.request.details : panel.reply
-                textFormat: TextEdit.PlainText
+                text: panel.awaitingApproval ? panel.request.details : panel.displayedReply
+                textFormat: panel.awaitingApproval ? TextEdit.PlainText : TextEdit.MarkdownText
                 readOnly: true
+                selectByMouse: true
+                PointHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onActiveChanged: if (!active) Qt.callLater(() => {
+                        if (replyText.selectedText.length > 0)
+                            replyText.copy()
+                    })
+                }
+                Keys.onPressed: event => {
+                    // Omarchy forwards Ctrl+Shift+C when the underlying window is a terminal.
+                    if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)) {
+                        copy()
+                        event.accepted = true
+                    }
+                }
                 wrapMode: panel.awaitingApproval ? TextEdit.WrapAnywhere : TextEdit.Wrap
                 color: "#e1e9f5"
                 font.family: panel.awaitingApproval ? "monospace" : Qt.application.font.family
@@ -241,7 +407,11 @@ PanelWindow {
                     if (flickable)
                         flickable.contentY = flickable.originY
                 }
-                background: Rectangle { radius: 7; color: "#10141b" }
+                background: Rectangle {
+                    radius: 7
+                    color: "#a51c3955"
+                    border.color: "#547fa1"
+                }
             }
         }
 

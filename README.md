@@ -35,11 +35,13 @@ For a hands-free turn, run this from your normal PipeWire desktop session, wait 
 
 Microphone mode needs `pw-record` and Voxtype with Whisper `base.en` installed. Check with `voxtype info models`. The English-only model applies to microphone input. Typed Spanish prompts still work.
 
-Jarvis shares a conversation across requests during the same boot. The first request after reboot starts a new conversation with the Jarvis identity and voice instructions. To reset during a boot, move `.jarvis/codex-session-$(cat /proc/sys/kernel/random/boot_id)` aside. Codex stores previous conversations in its usual session storage.
+Jarvis shares a conversation across requests during the same boot. The first request after reboot starts a new conversation with the Jarvis identity and voice instructions. To reset during a boot, move `.jarvis/codex-session-markdown-$(cat /proc/sys/kernel/random/boot_id)` aside. Codex stores previous conversations in its usual session storage.
 
 For longer tasks, Jarvis can speak the first short progress message while Codex continues working. Codex uses low reasoning effort to reduce reply latency.
 
-Each chat starts read-only using Codex's on-request approval policy. When Codex requests permission, the Jarvis window shows the proposed file changes, command, or access and lets you approve or deny it. **Approve once** applies to the displayed action. If Codex asks for a permission grant, **Approve for turn** applies only to the current request. Closing the overlay, losing the desktop connection, or leaving a prompt unanswered for 60 seconds causes it to be denied. With no Wayland desktop available, approval requests are declined.
+Jarvis uses Codex’s **Approve for me** mode. Codex can edit the workspace and sends actions that require approval to its automatic reviewer. Network access is restricted by default. Jarvis declines any request that still requires a manual approval.
+
+When you ask Jarvis to inspect or use the Hyprland desktop, it can use the `hypruse` MCP server from your Codex configuration. Jarvis uses the tool approval settings already configured for that server.
 
 Run the tests with `python -B -m unittest -v`.
 
@@ -63,6 +65,9 @@ The installed `jarvis.service` starts with the systemd user graphical session an
 
 - Press **Shift+F1** to start recording. Press it again or click **Send** to submit immediately. Wake-word recording also submits automatically after a pause.
 - Press **Shift+F1** or click **Silence** during a reply to stop playback and mute the rest of that turn. Codex can finish the request in the background.
+- Click the waveform in the top-right after Jarvis goes idle to listen again while keeping the last reply visible. Start speaking within two seconds.
+- The reply renders Markdown, including command blocks. Select text with the mouse to copy it on release. **Super+C** (Omarchy Universal Copy) and **Ctrl+C** also work.
+- Drag the reply header or mini window’s **JARVIS** badge to move the overlay as you hold the mouse.
 - The window displays the full reply even when audio is silenced. It stays visible through follow-up listening and after Jarvis goes idle. Click **Close** to dismiss it or start a new request.
 
 To add the optional Shift+F1 shortcut on another Omarchy machine, bind it in Hyprland to `systemctl --user kill --kill-whom=main --signal=USR1 jarvis.service`.

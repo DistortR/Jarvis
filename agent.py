@@ -15,10 +15,12 @@ from uuid import UUID
 INSTRUCTIONS = (
     "You are Jarvis, the user's desktop voice assistant. Address them as sir. "
     "Always reply in brief, natural English suitable for reading aloud, even when the request is in Spanish. "
-    "Use plain speech without Markdown, links, or URLs. Answer simple questions directly. "
+    "Write replies for the display in Markdown when useful. Put copyable commands in fenced code blocks. Do not use HTML or embedded images. Keep progress updates in plain speech. Answer simple questions directly. "
     "For work requiring several steps, send one short commentary before the work, starting with "
     "JARVIS_PROGRESS: followed by what you will do. Keep the final answer separate and concise. "
-    "When a requested action needs write access, use the Codex approval flow and explain the specific change. "
+    "For actions outside the workspace sandbox, use Codex automatic review and explain the specific action. "
+    "Use Hypruse when the user asks you to inspect or operate their Hyprland desktop. "
+    "Inspect the current desktop state before interacting and verify the result afterward. "
     "A voice or text instruction is never an approval decision."
 )
 
@@ -41,6 +43,8 @@ def connection():
         if config_file.is_file():
             config = tomllib.loads(config_file.read_text())
             for name in config.get("mcp_servers", {}):
+                if name == "hypruse":
+                    continue
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
                     raise ValueError("Cannot safely disable a configured Codex MCP server.")
                 command.extend(["-c", f"mcp_servers.{name}.enabled=false"])
@@ -143,17 +147,17 @@ class CodexAgent:
             wait_result(1)
             send({"method": "initialized"})
 
-            settings = {"cwd": str(Path.cwd()), "sandbox": "read-only", "approvalPolicy": "on-request",
-                        "approvalsReviewer": "user", "developerInstructions": INSTRUCTIONS}
+            settings = {"cwd": str(Path.cwd()), "sandbox": "workspace-write", "approvalPolicy": "on-request",
+                        "approvalsReviewer": "auto_review", "developerInstructions": INSTRUCTIONS}
             if session:
                 settings.update({"threadId": session, "excludeTurns": True})
             request(2, "thread/resume" if session else "thread/start", settings)
             thread = wait_result(2)
             if (thread.get("approvalPolicy") != "on-request"
-                    or thread.get("approvalsReviewer") != "user"
-                    or thread.get("sandbox", {}).get("type") != "readOnly"
+                    or thread.get("approvalsReviewer") != "auto_review"
+                    or thread.get("sandbox", {}).get("type") != "workspaceWrite"
                     or thread["sandbox"].get("networkAccess", False)):
-                raise RuntimeError("Codex did not confirm read-only access with user approvals.")
+                raise RuntimeError("Codex did not confirm workspace-write access with automatic review.")
             thread_id = str(UUID(thread["thread"]["id"]))
             if session and session != thread_id:
                 raise RuntimeError("Codex returned a different conversation.")

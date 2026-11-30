@@ -151,7 +151,7 @@ def answer(transcript, agent, update, muted, confirm=None, show_reply=lambda rep
 
             progress = voice.submit(speak_progress)
 
-        reply = agent.reply(transcript, on_progress=announce, on_approval=confirm)
+        reply = agent.reply(transcript, on_progress=announce)
         show_reply(reply)
         if progress is not None:
             try:
@@ -174,15 +174,17 @@ def main():
         parser.error("the Piper voice is missing. See README.md for setup.")
     STATE.mkdir(mode=0o700, exist_ok=True)
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    agent = CodexAgent(STATE / f"codex-session-{boot}")
+    agent = CodexAgent(STATE / f"codex-session-markdown-{boot}")
 
     phase = "idle"
     manual_requested = stopped = muted = False
+    follow_up_requested = False
 
     def toggle_recording(signum, frame):
-        nonlocal manual_requested, stopped, muted
+        nonlocal manual_requested, follow_up_requested, stopped, muted
         if phase in ("idle", "follow-up"):
             manual_requested = True
+            follow_up_requested = False
             stopped = phase == "follow-up"
         elif phase == "recording":
             stopped = True
@@ -190,11 +192,12 @@ def main():
             muted = True
 
     def record_turn(follow_up=False):
-        nonlocal phase, manual_requested, stopped, muted
+        nonlocal phase, manual_requested, follow_up_requested, stopped, muted
         if follow_up and manual_requested:
             return False
         manual = manual_requested
         manual_requested = stopped = muted = False
+        follow_up_requested = False
         phase = "follow-up" if follow_up else "recording"
 
         def transcribing():
@@ -222,15 +225,23 @@ def main():
         if phase == "follow-up":
             stopped = True
 
+    def request_follow_up(signum, frame):
+        nonlocal follow_up_requested
+        if phase == "idle" and not manual_requested:
+            follow_up_requested = True
+
     try:
         service_controls = args.wake and os.environ.get("JARVIS_DESKTOP_STATUS") == "1"
         if args.wake:
             signal.signal(signal.SIGUSR1, toggle_recording)
             signal.signal(signal.SIGUSR2, cancel_follow_up)
+            signal.signal(signal.SIGURG, request_follow_up)
         with overlay(service_controls=service_controls, single_turn=not args.wake) as (update, confirm, show_reply):
             if args.wake:
-                wake_loop(WakeDetector(STATE / "wake-models"), record_turn,
-                          lambda: manual_requested, lambda: record_turn(follow_up=True),
+                wake_loop(WakeDetector(STATE / "wake-models"),
+                          lambda: record_turn(follow_up=follow_up_requested),
+                          lambda: manual_requested or follow_up_requested,
+                          lambda: record_turn(follow_up=True),
                           on_idle=lambda: update("Idle"))
             elif args.listen:
                 record_turn()

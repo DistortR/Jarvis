@@ -1,6 +1,38 @@
 # Jarvis progress
 
-## Approval requests
+## Markdown conversation update
+
+The existing conversation retained its original plain-text instruction. The current boot now uses a fresh `codex-session-markdown-<boot-id>` pointer so Codex receives the Markdown instructions on its first turn. Earlier conversation history is preserved.
+
+The reply field now uses a lighter translucent blue fill and a blue-gray border for clearer separation from the overlay.
+
+## Live dragging and frosted replies
+
+Both overlay sizes now use translucent backgrounds with the existing Hyprland blur rule. A two-color backdrop was visible through both layouts. The overlay tracks Hyprland’s global pointer during a drag. Verified that the panel reached the expected position while the button was still held.
+
+## Markdown, copy and window position
+
+Replies render Markdown and copy nonempty mouse selections to the clipboard on release. Verified with an exact command selection on the live overlay. The overlay accepts keyboard focus so Omarchy Universal Copy can reach it. Drag the header or mini badge and release to move the overlay on the current screen. Verified a rendered command block, clipboard contents after the forwarded copy event, and the expected Hyprland coordinates after dragging.
+
+## Waveform follow-up button
+
+The reply waveform becomes a **Listen again** button once Jarvis goes idle. It opens the existing two-second follow-up window and keeps the last reply visible. Verified that the live Quickshell button sends the follow-up signal and that the recording path preserves the old reply.
+
+## Mini overlay transparency
+
+The mini overlay uses an 80% navy background over Hyprland’s existing blur settings. The user’s `looknfeel.lua` enables blur for the live `jarvis-status` layer namespace, matching the alpha cutoff used by their other overlays. Hyprland reloaded without config errors and the Jarvis service is active.
+
+## Blue overlay
+
+The Quickshell overlay now uses a dark navy and cyan palette. A seven-bar waveform animates during the Speaking phase in both views. Replies reveal in twenty steps or fewer at a 28 ms interval, with space reserved for the full reply. The existing 15-line cap and scrolling still apply. Verified the compact and expanded states on Hyprland with fixture text.
+
+## Automatic review and Hypruse
+
+Jarvis now requests Codex’s Approve for me settings on both new and resumed threads. The App Server confirmed workspace-write, on-request automatic review and restricted network access. Requests still routed to the manual approval handler are declined.
+
+Hypruse is available to Jarvis when configured in Codex. The App Server listed its desktop tools, including click and keyboard, as the only populated MCP toolset. The startup instructions tell Jarvis to inspect and verify the desktop when using Hypruse. The user service was restarted and is active. No live desktop action was sent.
+
+## Earlier approval requests
 
 Jarvis now uses Codex App Server with read-only access and on-request approval. The overlay shows the proposed file changes, command, or requested access, with a Deny button and an approval button that states its scope. A live test denied a request to create a temporary file, verified that it stayed absent, and resumed the same conversation successfully.
 

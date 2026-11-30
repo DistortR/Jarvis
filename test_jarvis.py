@@ -30,8 +30,8 @@ class JarvisTest(unittest.TestCase):
                 response = {
                     "thread": {"id": session},
                     "approvalPolicy": "on-request",
-                    "approvalsReviewer": "user",
-                    "sandbox": {"type": "readOnly", "networkAccess": False},
+                    "approvalsReviewer": "auto_review",
+                    "sandbox": {"type": "workspaceWrite", "networkAccess": False},
                 }
                 events = iter([
                     {"id": 1, "result": {}},
@@ -64,7 +64,8 @@ class JarvisTest(unittest.TestCase):
                 CodexAgent(state).reply("¿Cómo me llamo?")
                 resume = next(call for call in calls if call.get("method") == "thread/resume")
                 self.assertEqual(resume["params"]["threadId"], session)
-                self.assertEqual(resume["params"]["sandbox"], "read-only")
+                self.assertEqual(resume["params"]["sandbox"], "workspace-write")
+                self.assertEqual(resume["params"]["approvalsReviewer"], "auto_review")
                 self.assertIn({"id": "request", "result": {"decision": "decline"}}, calls)
 
 
@@ -276,3 +277,35 @@ class VoiceFeaturesTest(unittest.TestCase):
                          "Checking, sir.")
         self.assertEqual(progress_text({"type": "agent_message", "phase": "commentary", "text": "Checking."}),
                          "Checking.")
+
+    def test_waveform_follow_up_preserves_previous_reply(self):
+        import signal
+        from contextlib import nullcontext
+
+        from jarvis import main
+
+        update, show_reply = Mock(), Mock()
+
+        def wake_check(detector, turn, requested, follow_up, on_idle):
+            handlers = dict(call.args for call in register.call_args_list)
+            handlers[signal.SIGURG](signal.SIGURG, None)
+            self.assertTrue(requested())
+            turn()
+            self.assertFalse(requested())
+
+        with (
+            patch("sys.argv", ["jarvis.py", "--wake"]),
+            patch("jarvis.VOICE") as voice,
+            patch("jarvis.signal.signal") as register,
+            patch("jarvis.overlay", return_value=nullcontext((update, None, show_reply))),
+            patch("jarvis.WakeDetector"),
+            patch("jarvis.wake_loop", side_effect=wake_check),
+            patch("jarvis.record_transcript", return_value="Another question.") as record,
+            patch("jarvis.answer") as answer_turn,
+        ):
+            voice.is_file.return_value = True
+            main()
+        self.assertTrue(record.call_args.kwargs["follow_up"])
+        update.assert_any_call("Listening for follow-up")
+        show_reply.assert_not_called()
+        self.assertEqual(answer_turn.call_args.args[0], "Another question.")
