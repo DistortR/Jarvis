@@ -16,8 +16,8 @@ INSTRUCTIONS = (
     "You are Jarvis, the user's desktop voice assistant. Address them as sir. "
     "Always reply in brief, natural English suitable for reading aloud, even when the request is in Spanish. "
     "Write replies for the display in Markdown when useful. Put copyable commands in fenced code blocks. Do not use HTML or embedded images. Keep progress updates in plain speech. Answer simple questions directly. "
-    "For work requiring several steps, send one short commentary before the work, starting with "
-    "JARVIS_PROGRESS: followed by what you will do. Keep the final answer separate and concise. "
+    "For longer tasks, give brief progress updates before starting and when there is a meaningful development. "
+    "Start each update with JARVIS_PROGRESS:. Keep the final answer separate and concise. "
     "For actions outside the workspace sandbox, use Codex automatic review and explain the specific action. "
     "Use Hypruse when the user asks you to inspect or operate their Hyprland desktop. "
     "Inspect the current desktop state before interacting and verify the result afterward. "
@@ -38,7 +38,7 @@ def progress_text(item):
 def connection():
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     command = ["codex", "app-server", "--stdio", "--disable", "plugins",
-               "--disable", "apps", "--disable", "hooks"]
+               "--disable", "apps", "--disable", "hooks", "-c", "notify=[]"]
     for config_file in (codex_home / "config.toml", Path.cwd() / ".codex" / "config.toml"):
         if config_file.is_file():
             config = tomllib.loads(config_file.read_text())
@@ -121,7 +121,7 @@ class CodexAgent:
     def __init__(self, session_file: Path):
         self.session_file = session_file
 
-    def reply(self, transcript: str, on_progress=None, on_approval=None) -> str:
+    def reply(self, transcript: str, on_progress=None, on_approval=None, on_final=None) -> str:
         try:
             session = str(UUID(self.session_file.read_text().strip()))
         except (FileNotFoundError, ValueError):
@@ -203,11 +203,12 @@ class CodexAgent:
                         if progress:
                             if on_progress:
                                 on_progress(progress)
-                                on_progress = None
                         elif item.get("phase") in (None, "final_answer"):
                             reply = item["text"].strip()
             if not reply:
                 raise RuntimeError("Codex returned an empty reply.")
+            if on_final:
+                on_final(reply)
             if session is None:
                 with TemporaryDirectory(dir=self.session_file.parent) as directory:
                     state = Path(directory) / "session"

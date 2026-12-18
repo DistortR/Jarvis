@@ -1,4 +1,3 @@
-import os
 import subprocess
 import sys
 from collections import deque
@@ -39,24 +38,11 @@ class WakeDetector:
         return self.hit_count >= 3
 
 
-def desktop_status(message):
-    if os.environ.get("JARVIS_DESKTOP_STATUS") != "1":
-        return
-    try:
-        subprocess.run(
-            ["notify-send", "--app-name=Jarvis", "--expire-time=2000", "Jarvis", message],
-            timeout=2,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-
-
 def wake_loop(detector, turn, manual_requested=lambda: False, follow_up=None, on_idle=lambda: None):
     while True:
         on_idle()
         detector.reset()
         print('Waiting for “Jarvis”…', flush=True)
-        desktop_status("Listening for Jarvis")
         with open_microphone() as stream:
             for frame in microphone_frames(stream, WAKE_FRAME_BYTES):
                 if manual_requested():

@@ -19,14 +19,12 @@ PanelWindow {
     property string reply: ""
     property bool dismissed: false
     property bool expanded: awaitingApproval || reply.length > 0
-    property string displayedReply: ""
-    property var replyCharacters: []
-    property int revealed: 0
     property int horizontalOffset: 0
     property int verticalOffset: 0
     readonly property int centeredLeft: Math.floor(((screen ? screen.width : width) - width) / 2)
     property bool speaking: phase === "Speaking"
     property bool followingUp: phase === "Listening for follow-up"
+    property bool followUpEnabled: true
 
     onPhaseChanged: {
         if (phase === "Listening") {
@@ -35,30 +33,6 @@ PanelWindow {
         }
     }
 
-    onReplyChanged: {
-        typing.stop()
-        replyCharacters = Array.from(reply)
-        revealed = 0
-        revealNext()
-        if (revealed < replyCharacters.length)
-            typing.start()
-    }
-
-    function revealNext() {
-        revealed = Math.min(replyCharacters.length, revealed + Math.max(2, Math.ceil(replyCharacters.length / 20)))
-        displayedReply = replyCharacters.slice(0, revealed).join("")
-    }
-
-    Timer {
-        id: typing
-        interval: 28
-        repeat: true
-        onTriggered: {
-            panel.revealNext()
-            if (panel.revealed >= panel.replyCharacters.length)
-                stop()
-        }
-    }
 
     component SpeechWave: Row {
         id: wave
@@ -87,6 +61,37 @@ PanelWindow {
                 color: index === 3 ? "#b8edff" : "#52c9ff"
             }
         }
+    }
+
+    component JarvisButton: Button {
+        id: button
+        property bool showBackground: true
+        implicitWidth: Math.max(73, implicitContentWidth + leftPadding + rightPadding)
+        implicitHeight: 33
+        leftPadding: 12
+        rightPadding: 12
+        hoverEnabled: true
+        font.pixelSize: 12
+
+        contentItem: Text {
+            text: button.text
+            font: button.font
+            color: "#f5f8ff"
+            opacity: button.enabled ? 1 : 0.5
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+
+        background: Rectangle {
+            visible: button.showBackground
+            radius: 8
+            color: button.hovered && button.enabled ? "#245d88" : "#153954"
+            opacity: button.enabled ? 1 : 0.5
+            border.width: button.visualFocus ? 1 : 0
+            border.color: "#52c9ff"
+        }
+
+        HoverHandler { cursorShape: button.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     }
 
     component MoveHandle: MouseArea {
@@ -165,6 +170,16 @@ PanelWindow {
     }
 
     FileView {
+        id: followUpSetting
+        path: panel.singleTurn ? "" : Quickshell.env("JARVIS_FOLLOW_UP_SETTING")
+        atomicWrites: true
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: panel.followUpEnabled = text().trim() !== "off"
+        onSaved: panel.followUpEnabled = text().trim() !== "off"
+    }
+
+    FileView {
         path: panel.folder + "reply"
         watchChanges: true
         onFileChanged: reload()
@@ -184,8 +199,13 @@ PanelWindow {
     }
 
     Process {
-        id: cancelFollowUp
+        id: interrupt
         command: ["kill", "-USR2", Quickshell.env("JARVIS_PID")]
+    }
+
+    Process {
+        id: openSettings
+        command: ["qs", "-n", "-d", "-p", Quickshell.env("JARVIS_SETTINGS_QML")]
     }
 
     Process {
@@ -265,29 +285,26 @@ PanelWindow {
             }
         }
 
-        Rectangle {
+        JarvisButton {
+            visible: panel.serviceControls && Quickshell.env("JARVIS_SETTINGS_QML") !== ""
+            anchors { right: turnControl.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+            text: "Settings"
+            onClicked: openSettings.running = true
+        }
+
+        JarvisButton {
+            id: turnControl
             visible: panel.serviceControls
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-            width: 73
-            height: 33
-            radius: 8
-            color: pointer.containsMouse ? "#245d88" : "#153954"
-
-            Text {
-                anchors.centerIn: parent
-                text: panel.phase === "Listening" ? "Send" : "Silence"
-                color: "#f5f8ff"
-                font.pixelSize: 12
-            }
-
-            MouseArea {
-                id: pointer
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: control.running = true
+            text: panel.phase === "Listening" ? "Send" : panel.speaking ? "Silence" : "Interrupt"
+            onClicked: {
+                if (panel.speaking || panel.phase === "Listening")
+                    control.running = true
+                else
+                    interrupt.running = true
             }
         }
+
     }
 
     Rectangle {
@@ -320,7 +337,7 @@ PanelWindow {
             height: title.y + title.height + 4
         }
 
-        Button {
+        JarvisButton {
             id: waveformButton
             anchors { right: parent.right; rightMargin: 12; verticalCenter: title.verticalCenter }
             width: 44
@@ -336,12 +353,7 @@ PanelWindow {
             contentItem: Item {
                 SpeechWave { anchors.centerIn: parent }
             }
-            background: Rectangle {
-                radius: 8
-                color: !waveformButton.enabled ? "transparent"
-                       : waveformButton.hovered ? "#245d88" : "#153954"
-                border.color: waveformButton.enabled ? "#327db0" : "transparent"
-            }
+            showBackground: enabled
         }
 
         Text {
@@ -380,7 +392,7 @@ PanelWindow {
                 id: replyText
                 width: detailsScroll.availableWidth
                 height: implicitHeight
-                text: panel.awaitingApproval ? panel.request.details : panel.displayedReply
+                text: panel.awaitingApproval ? panel.request.details : panel.reply
                 textFormat: panel.awaitingApproval ? TextEdit.PlainText : TextEdit.MarkdownText
                 readOnly: true
                 selectByMouse: true
@@ -415,39 +427,93 @@ PanelWindow {
             }
         }
 
+        JarvisButton {
+            visible: !panel.singleTurn && !panel.awaitingApproval
+            anchors { left: parent.left; leftMargin: 14; bottom: actions.bottom }
+            width: 41
+            padding: 0
+            Accessible.name: "Follow-up microphone"
+            Accessible.checkable: true
+            Accessible.checked: panel.followUpEnabled
+            ToolTip.visible: hovered
+            ToolTip.text: panel.followUpEnabled ? "Follow-up mic: On" : "Follow-up mic: Off"
+            onClicked: followUpSetting.setText(panel.followUpEnabled ? "off" : "on")
+
+            contentItem: Item {
+                Canvas {
+                    id: micIcon
+                    anchors.centerIn: parent
+                    width: 20
+                    height: 20
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.strokeStyle = "#f5f8ff"
+                        ctx.lineWidth = 1.5
+                        ctx.lineCap = "round"
+                        ctx.beginPath()
+                        ctx.roundedRect(7, 2, 6, 10, 3, 3)
+                        ctx.stroke()
+                        ctx.beginPath()
+                        ctx.arc(10, 10, 6, 0, Math.PI)
+                        ctx.moveTo(10, 16)
+                        ctx.lineTo(10, 19)
+                        ctx.moveTo(7, 19)
+                        ctx.lineTo(13, 19)
+                        ctx.stroke()
+                    }
+                }
+
+                Rectangle {
+                    anchors.centerIn: micIcon
+                    visible: !panel.followUpEnabled
+                    width: 23
+                    height: 2
+                    radius: 1
+                    rotation: -45
+                    color: "#ff727d"
+                }
+            }
+        }
+
         Row {
             id: actions
             anchors { right: parent.right; bottom: parent.bottom; margins: 14 }
             spacing: 10
 
-            Button {
+            JarvisButton {
                 visible: panel.awaitingApproval
                 text: "Deny"
                 enabled: !panel.submitted
                 onClicked: panel.decide("decline")
             }
 
-            Button {
+            JarvisButton {
                 visible: panel.awaitingApproval
                 text: panel.request.acceptLabel || "Approve once"
                 enabled: !panel.submitted
                 onClicked: panel.decide("accept")
             }
 
-            Button {
+            JarvisButton {
                 visible: !panel.awaitingApproval && panel.serviceControls
                          && panel.phase !== "Idle" && panel.phase !== "Listening for follow-up"
-                text: "Silence"
-                onClicked: control.running = true
+                text: panel.speaking ? "Silence" : "Interrupt"
+                onClicked: {
+                    if (panel.speaking)
+                        control.running = true
+                    else
+                        interrupt.running = true
+                }
             }
 
-            Button {
+            JarvisButton {
                 visible: !panel.awaitingApproval && (panel.phase === "Idle" || panel.followingUp)
                 text: "Close"
                 onClicked: {
                     panel.dismissed = true
                     if (panel.followingUp)
-                        cancelFollowUp.running = true
+                        interrupt.running = true
                     else if (panel.singleTurn)
                         Qt.quit()
                 }

@@ -3,6 +3,14 @@ set -eu
 
 cd -P -- "$(dirname -- "$0")"
 
+case "${1:-}" in
+    --experimental) exec ./experimental.sh --install ;;
+    --experimental-gpu) exec ./experimental.sh --gpu ;;
+    --uninstall-experimental) shift; exec ./experimental.sh --uninstall "$@" ;;
+    "") ;;
+    *) printf 'Unknown install option: %s\n' "$1" >&2; exit 2 ;;
+esac
+
 for executable in uv curl codex voxtype pw-record pw-play ffmpeg qs systemctl; do
     if ! command -v "$executable" >/dev/null 2>&1; then
         printf 'Jarvis setup requires %s on your PATH.\n' "$executable" >&2

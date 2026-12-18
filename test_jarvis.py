@@ -11,7 +11,7 @@ from jarvis import answer
 class JarvisTest(unittest.TestCase):
     def test_voice_pipeline_accepts_stub_agent(self):
         agent = Mock()
-        agent.reply.return_value = "Hola, soy Jarvis."
+        agent.reply.side_effect = lambda transcript, on_progress, on_final: on_final("Hola, soy Jarvis.")
         muted = lambda: False
         with patch("jarvis.speak") as voice:
             answer("Preséntate.", agent, Mock(), muted)
@@ -45,6 +45,8 @@ class JarvisTest(unittest.TestCase):
                     {"method": "item/completed", "params": {"threadId": session, "turnId": "turn",
                         "item": {"type": "agentMessage", "phase": "commentary", "text": "Checking, sir."}}},
                     {"method": "item/completed", "params": {"threadId": session, "turnId": "turn",
+                        "item": {"type": "agentMessage", "phase": "commentary", "text": "Verifying the result."}}},
+                    {"method": "item/completed", "params": {"threadId": session, "turnId": "turn",
                         "item": {"type": "agentMessage", "phase": "final_answer", "text": "Hello, Ana."}}},
                     {"method": "turn/completed", "params": {"threadId": session,
                         "turn": {"id": "turn", "status": "completed"}}},
@@ -56,7 +58,8 @@ class JarvisTest(unittest.TestCase):
                 progress = Mock()
                 approve = Mock(return_value=True)
                 self.assertEqual(CodexAgent(state).reply("Me llamo Ana.", progress, approve), "Hello, Ana.")
-                progress.assert_called_once_with("Checking, sir.")
+                self.assertEqual([call.args[0] for call in progress.call_args_list],
+                                 ["Checking, sir.", "Verifying the result."])
                 self.assertIn("+Hello", approve.call_args.args[1])
                 self.assertIn({"id": "request", "result": {"decision": "accept"}}, calls)
                 self.assertIn("thread/start", [call.get("method") for call in calls])
@@ -227,13 +230,67 @@ class WakeTest(unittest.TestCase):
 
 
 class VoiceFeaturesTest(unittest.TestCase):
+    def test_final_audio_cuts_off_stale_progress(self):
+        from threading import Event
+        from time import sleep
+
+        started = Event()
+        agent = Mock()
+
+        def reply(transcript, on_progress, on_final):
+            on_progress("Checking, sir.")
+            self.assertTrue(started.wait(2))
+            on_progress("Still checking.")
+            on_final("Done, sir.")
+
+        def speak(text, stopped):
+            if text == "Checking, sir.":
+                started.set()
+                for _ in range(200):
+                    if stopped():
+                        return
+                    sleep(0.01)
+                raise RuntimeError("Progress audio was never cancelled")
+
+        agent.reply.side_effect = reply
+        with patch("jarvis.speak", side_effect=speak) as voice:
+            answer("Check the result.", agent, Mock(), lambda: False)
+        self.assertEqual([call.args[0] for call in voice.call_args_list], ["Checking, sir.", "Done, sir."])
+
+    def test_progress_is_shown_immediately_and_spoken_in_order(self):
+        display = Mock()
+        messages = ["Checking, sir.", "Verifying the result.", "Done, sir."]
+
+        from threading import Event
+        spoken = [Event(), Event()]
+
+        def reply(transcript, on_progress, on_final):
+            for index, message in enumerate(messages[:-1]):
+                on_progress(message)
+                display.assert_called_with("\n\n".join(messages[:index + 1]))
+                self.assertTrue(spoken[index].wait(2))
+            on_final(messages[-1])
+            return messages[-1]
+
+        def speak(text, muted):
+            if text in messages[:-1]:
+                spoken[messages.index(text)].set()
+
+        agent = Mock()
+        agent.reply.side_effect = reply
+        with patch("jarvis.speak", side_effect=speak) as voice:
+            answer("Check the result.", agent, Mock(), lambda: False, show_reply=display)
+        self.assertEqual([call.args[0] for call in voice.call_args_list], messages)
+        display.assert_called_with(messages[-1])
+
     def test_muted_answer_still_displays_the_complete_text(self):
         agent = Mock()
-        agent.reply.return_value = "Ready, sir. [Details](https://example.com)."
+        reply = "Ready, sir. [Details](https://example.com)."
+        agent.reply.side_effect = lambda transcript, on_progress, on_final: on_final(reply)
         display = Mock()
         with patch("jarvis.speak") as voice:
             answer("What happened?", agent, Mock(), lambda: True, show_reply=display)
-        display.assert_called_once_with(agent.reply.return_value)
+        display.assert_called_once_with(reply)
         voice.assert_not_called()
 
     def test_muting_progress_suppresses_the_final_audio(self):
@@ -243,10 +300,10 @@ class VoiceFeaturesTest(unittest.TestCase):
 
         muted = Event()
 
-        def reply(transcript, on_progress, on_approval=None):
+        def reply(transcript, on_progress, on_final):
             on_progress("Checking, sir.")
             self.assertTrue(muted.wait(2))
-            return "Done, sir."
+            on_final("Done, sir.")
 
         agent = Mock()
         agent.reply.side_effect = reply
@@ -278,7 +335,42 @@ class VoiceFeaturesTest(unittest.TestCase):
         self.assertEqual(progress_text({"type": "agent_message", "phase": "commentary", "text": "Checking."}),
                          "Checking.")
 
-    def test_waveform_follow_up_preserves_previous_reply(self):
+    def test_interrupt_discards_recording_and_stops_processing(self):
+        import signal
+        from contextlib import nullcontext
+        from jarvis import main
+
+        def interrupt():
+            handlers = dict(call.args for call in register.call_args_list)
+            handlers[signal.SIGUSR2](signal.SIGUSR2, None)
+
+        def record(*args, **kwargs):
+            if capture.call_count == 1:
+                interrupt()
+            return "A request."
+
+        def wake_check(detector, turn, requested, follow_up, on_idle):
+            self.assertFalse(turn())
+            respond.assert_not_called()
+            self.assertFalse(turn())
+            respond.assert_called_once()
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("jarvis.STATE", Path(directory)),
+            patch("sys.argv", ["jarvis.py", "--wake"]),
+            patch("jarvis.VOICE") as voice,
+            patch("jarvis.signal.signal") as register,
+            patch("jarvis.overlay", return_value=nullcontext((Mock(), None, Mock()))),
+            patch("jarvis.WakeDetector"),
+            patch("jarvis.wake_loop", side_effect=wake_check),
+            patch("jarvis.record_transcript", side_effect=record) as capture,
+            patch("jarvis.answer", side_effect=lambda *args: interrupt()) as respond,
+        ):
+            voice.is_file.return_value = True
+            main()
+
+    def test_waveform_follow_up_works_with_automatic_follow_up_disabled(self):
         import signal
         from contextlib import nullcontext
 
@@ -287,6 +379,8 @@ class VoiceFeaturesTest(unittest.TestCase):
         update, show_reply = Mock(), Mock()
 
         def wake_check(detector, turn, requested, follow_up, on_idle):
+            self.assertFalse(follow_up())
+            record.assert_not_called()
             handlers = dict(call.args for call in register.call_args_list)
             handlers[signal.SIGURG](signal.SIGURG, None)
             self.assertTrue(requested())
@@ -294,6 +388,8 @@ class VoiceFeaturesTest(unittest.TestCase):
             self.assertFalse(requested())
 
         with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("jarvis.STATE", Path(directory)),
             patch("sys.argv", ["jarvis.py", "--wake"]),
             patch("jarvis.VOICE") as voice,
             patch("jarvis.signal.signal") as register,
@@ -304,6 +400,7 @@ class VoiceFeaturesTest(unittest.TestCase):
             patch("jarvis.answer") as answer_turn,
         ):
             voice.is_file.return_value = True
+            (Path(directory) / "follow-up-mic").write_text("off")
             main()
         self.assertTrue(record.call_args.kwargs["follow_up"])
         update.assert_any_call("Listening for follow-up")

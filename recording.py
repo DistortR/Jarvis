@@ -7,7 +7,7 @@ import time
 import wave
 from collections import deque
 from contextlib import contextmanager
-from itertools import islice, takewhile
+from itertools import chain, islice, takewhile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,7 +18,7 @@ MAX_FRAMES = 20 * RATE // FRAME_SAMPLES
 FOLLOW_UP_FRAMES = round(2 * RATE / FRAME_SAMPLES)
 
 
-def capture_utterance(frames, onset_frames=MAX_FRAMES):
+def capture_utterance(frames, onset_frames=MAX_FRAMES, on_audio=lambda pcm: None, end_frames=34):
     pre_roll = deque(maxlen=10)
     speech_run = silence = 0
     captured = bytearray()
@@ -34,10 +34,12 @@ def capture_utterance(frames, onset_frames=MAX_FRAMES):
             speech_run = speech_run + 1 if loud else 0
             if speech_run == 5:
                 captured.extend(b"".join(pre_roll))
+                on_audio(bytes(captured))
             continue
         captured.extend(frame)
+        on_audio(frame)
         silence = 0 if loud else silence + 1
-        if silence == 34:
+        if silence == end_frames:
             break
 
     if silence:
@@ -94,15 +96,39 @@ def transcript_text(stdout):
     return stdout.strip()
 
 
-def capture_recording(frames, manual):
+def capture_recording(frames, manual, on_audio=lambda pcm: None, end_frames=34):
     if manual:
-        return b"".join(islice(frames, MAX_FRAMES))
-    return capture_utterance(frames)
+        captured = bytearray()
+        for frame in islice(frames, MAX_FRAMES):
+            captured.extend(frame)
+            on_audio(frame)
+        return bytes(captured)
+    return capture_utterance(frames, on_audio=on_audio, end_frames=end_frames)
 
 
-def record_transcript(state: Path, manual=False, stopped=None, on_transcribing=None, follow_up=False) -> str:
+def record_transcript(
+    state: Path, manual=False, stopped=None, on_transcribing=None, follow_up=False, live_factory=None,
+    on_listening=None,
+) -> str:
     with TemporaryDirectory(dir=state) as directory:
         folder = Path(directory)
+        live = None
+        live_errors = (ImportError, OSError, ValueError, RuntimeError, StopIteration)
+        if live_factory:
+            try:
+                live = live_factory()
+            except live_errors as error:
+                print(f"Jarvis streaming unavailable, using Voxtype: {error}", flush=True)
+
+        def on_audio(pcm):
+            nonlocal live
+            if live is not None:
+                try:
+                    live.feed(pcm)
+                except live_errors as error:
+                    live = None
+                    print(f"Jarvis streaming failed, using Voxtype: {error}", flush=True)
+
         if not manual and not follow_up:
             chime = folder / "ready.wav"
             tone = (
@@ -112,24 +138,45 @@ def record_transcript(state: Path, manual=False, stopped=None, on_transcribing=N
             )
             write_wav(chime, struct.pack("<1600h", *tone))
             subprocess.run(["pw-play", str(chime)], check=True, timeout=5)
-        print("Listening…", flush=True)
         with open_microphone() as stream:
             frames = microphone_frames(stream, timeout=21)
+            if on_listening is not None:
+                first = next(frames, None)
+                if first is None:
+                    return ""
+                on_listening()
+                frames = chain((first,), frames)
+            print("Listening…", flush=True)
             if stopped is not None:
                 frames = takewhile(lambda frame: not stopped(), frames)
+            end_frames = 24 if live is not None else 34
             if follow_up:
-                pcm = capture_utterance(frames, onset_frames=FOLLOW_UP_FRAMES)
+                pcm = capture_utterance(frames, FOLLOW_UP_FRAMES, on_audio, end_frames)
             else:
-                pcm = capture_recording(frames, manual)
+                pcm = capture_recording(frames, manual, on_audio, end_frames)
         if not pcm or (follow_up and stopped is not None and stopped()):
             return ""
         if on_transcribing is not None:
             on_transcribing()
+        transcript = ""
+        if live is not None:
+            try:
+                transcript = live.finish()
+            except live_errors as error:
+                print(f"Jarvis streaming failed, using Voxtype: {error}", flush=True)
+        # Short app names can sound like ordinary words. Check short turns against Whisper.
+        if transcript and len(pcm) > 5 * RATE * 2:
+            return transcript
         request = folder / "request.wav"
         write_wav(request, pcm)
-        result = subprocess.run(
-            ["voxtype", "--model", "base.en", "--language", "en",
-             "transcribe", "--engine", "whisper", str(request)],
-            stdout=subprocess.PIPE, text=True, check=True, timeout=60,
-        )
-        return transcript_text(result.stdout)
+        try:
+            result = subprocess.run(
+                ["voxtype", "--model", "base.en", "--language", "en",
+                 "transcribe", "--engine", "whisper", str(request)],
+                stdout=subprocess.PIPE, text=True, check=True, timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError):
+            if transcript:
+                return transcript
+            raise
+        return transcript_text(result.stdout) or transcript

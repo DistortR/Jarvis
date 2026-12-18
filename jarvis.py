@@ -5,15 +5,20 @@ import re
 import signal
 import subprocess
 import sys
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from uuid import uuid4
 
 from agent import CodexAgent
+from live_audio import LiveTranscript
+from local_agent import LocalAgent, LocalHandoff, LocalStopped, LocalUnavailable
 from recording import record_transcript
+from settings import Settings
 from wake import WakeDetector, wake_loop
 
 ROOT = Path(__file__).resolve().parent
@@ -32,16 +37,23 @@ def speech_text(text):
     return re.sub(r"\s+([.,!?;])", r"\1", " ".join(text.split()))
 
 
+@cache
+def piper_voice():
+    from piper import PiperVoice
+
+    return PiperVoice.load(VOICE)
+
+
 def speak(text, muted=lambda: False):
     text = speech_text(text)
     if not text or muted():
         return
     with TemporaryDirectory(dir=STATE) as directory:
         audio = Path(directory) / "reply.wav"
-        subprocess.run(
-            [sys.executable, "-m", "piper", "-m", str(VOICE), "-f", str(audio)],
-            input=text + "\n", text=True, check=True, timeout=60,
-        )
+        with wave.open(str(audio), "wb") as wav:
+            piper_voice().synthesize_wav(text, wav)
+        if muted():
+            return
         boosted = Path(directory) / "reply-louder.wav"
         subprocess.run(
             ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(audio),
@@ -91,7 +103,10 @@ def overlay(initial="Idle", service_controls=False, single_turn=False):
                 ["qs", "-p", str(ROOT / "overlay.qml")],
                 env={**os.environ, "JARVIS_PHASE_FILE": str(status),
                      "JARVIS_SERVICE_CONTROLS": "1" if service_controls else "0",
+                     "JARVIS_FOLLOW_UP_SETTING": str(STATE / "follow-up-mic"),
                      "JARVIS_PID": str(os.getpid()),
+                     "JARVIS_SETTINGS_QML": str(ROOT / "settings.qml")
+                     if (STATE / "experimental").is_dir() else "",
                      "JARVIS_SINGLE_TURN": "1" if single_turn else "0"},
             )
         except OSError as error:
@@ -131,34 +146,95 @@ def answer(transcript, agent, update, muted, confirm=None, show_reply=lambda rep
     if not transcript.strip():
         return
 
-    def say(text):
-        if not muted() and speech_text(text):
+    def say(text, stopped):
+        if not stopped() and speech_text(text):
             update("Speaking")
-            speak(text, muted)
+            speak(text, stopped)
 
     update("Thinking")
     with ThreadPoolExecutor(max_workers=1) as voice:
-        progress = None
+        updates = []
+        final_audio = None
+        finished = False
 
         def announce(text):
-            nonlocal progress
+            updates.append(text)
+            show_reply("\n\n".join(updates))
 
             def speak_progress():
                 try:
-                    say(text)
+                    say(text, lambda: finished or muted())
+                except (OSError, subprocess.SubprocessError) as error:
+                    print(f"Jarvis progress audio: {error}", file=sys.stderr, flush=True)
                 finally:
-                    update("Silenced" if muted() else "Thinking")
+                    if not finished:
+                        update("Silenced" if muted() else "Thinking")
 
-            progress = voice.submit(speak_progress)
+            voice.submit(speak_progress)
 
-        reply = agent.reply(transcript, on_progress=announce)
-        show_reply(reply)
-        if progress is not None:
-            try:
-                progress.result()
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"Jarvis progress audio: {error}", file=sys.stderr, flush=True)
-        say(reply)
+        def finish(reply):
+            nonlocal finished, final_audio
+            finished = True
+            show_reply(reply)
+            final_audio = voice.submit(say, reply, muted)
+
+        agent.reply(transcript, on_progress=announce, on_final=finish)
+        if final_audio is not None:
+            final_audio.result()
+
+
+def respond(transcript, codex, local, update, muted, confirm, show_reply):
+    if not local.desired_backend():
+        answer(transcript, codex, update, muted, confirm, show_reply)
+        return
+    update("Thinking")
+    completed = ""
+    pending = ""
+    cancelled = False
+    speeches = []
+
+    def stopped():
+        return cancelled or muted() or local.cancelled.is_set()
+
+    def say(sentence):
+        if not stopped():
+            update("Speaking")
+            speak(sentence, stopped)
+
+    with ThreadPoolExecutor(max_workers=1) as voice:
+        def receive(delta):
+            nonlocal completed, pending
+            completed += delta
+            pending += delta
+            show_reply(completed)
+            sentences = re.split(r"(?<=[.!?])\s+", pending)
+            *ready, pending = sentences
+            for sentence in ready:
+                speeches.append(voice.submit(say, sentence))
+
+        try:
+            local.reply(transcript, receive, confirm)
+            if pending.strip():
+                speeches.append(voice.submit(say, pending))
+            for speech in speeches:
+                speech.result()
+            return
+        except LocalHandoff as handoff:
+            transcript = handoff.request
+        except LocalUnavailable as error:
+            print(f"Jarvis local model: {error} Using Codex.", flush=True)
+        except LocalStopped as error:
+            show_reply(str(error))
+            update("Idle")
+            return
+        finally:
+            cancelled = True
+
+    answer(transcript, codex, update, muted, confirm, show_reply)
+
+
+class TurnInterrupted(Exception):
+    pass
 
 
 def main():
@@ -175,10 +251,15 @@ def main():
     STATE.mkdir(mode=0o700, exist_ok=True)
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     agent = CodexAgent(STATE / f"codex-session-markdown-{boot}")
+    local = LocalAgent(STATE)
 
     phase = "idle"
     manual_requested = stopped = muted = False
     follow_up_requested = False
+    follow_up_setting = STATE / "follow-up-mic"
+
+    def follow_up_enabled():
+        return follow_up_setting.read_text().strip() != "off"
 
     def toggle_recording(signum, frame):
         nonlocal manual_requested, follow_up_requested, stopped, muted
@@ -191,39 +272,63 @@ def main():
         else:
             muted = True
 
-    def record_turn(follow_up=False):
+    def record_turn(follow_up=False, automatic=False):
         nonlocal phase, manual_requested, follow_up_requested, stopped, muted
         if follow_up and manual_requested:
             return False
         manual = manual_requested
         manual_requested = stopped = muted = False
         follow_up_requested = False
-        phase = "follow-up" if follow_up else "recording"
+        captured_at = None
 
         def transcribing():
-            nonlocal phase
+            nonlocal phase, captured_at
+            captured_at = monotonic()
             phase = "reply"
             update("Transcribing")
 
+        def capture_stopped():
+            return stopped or (automatic and not follow_up_enabled())
+
+        options = {}
         try:
+            phase = "follow-up" if follow_up else "recording"
             if not follow_up:
                 show_reply("")
-            update("Listening for follow-up" if follow_up else "Listening")
+            listening = "Listening for follow-up" if follow_up else "Listening"
+            settings = Settings.load(STATE)
+            if settings.enabled and settings.transcription == "streaming":
+                update("Preparing microphone")
+                options["on_listening"] = lambda: update(listening)
+
+
+                options["live_factory"] = lambda: LiveTranscript(
+                    STATE / "experimental" / "asr", lambda _text: local.prepare()
+                )
+            else:
+                update(listening)
             transcript = record_transcript(
-                STATE, manual, lambda: stopped, transcribing, follow_up=follow_up
+                STATE, manual, capture_stopped, transcribing, follow_up=follow_up, **options
             )
             if transcript:
-                answer(transcript, agent, update, lambda: muted, confirm, show_reply)
+                if captured_at is not None:
+                    print(f"Jarvis transcription after capture: {monotonic() - captured_at:.3f}s", flush=True)
+                respond(transcript, agent, local, update, lambda: muted, confirm, show_reply)
                 return True
             if not follow_up:
                 print("No speech detected.", flush=True)
+        except TurnInterrupted:
+            print("Jarvis interrupted.", flush=True)
         finally:
+            local.clear_preview()
             phase = "idle"
 
-    def cancel_follow_up(signum, frame):
-        nonlocal stopped
-        if phase == "follow-up":
-            stopped = True
+    def interrupt_turn(signum, frame):
+        nonlocal phase, muted
+        if phase in ("recording", "follow-up", "reply"):
+            phase = "interrupting"
+            muted = True
+            raise TurnInterrupted
 
     def request_follow_up(signum, frame):
         nonlocal follow_up_requested
@@ -233,20 +338,21 @@ def main():
     try:
         service_controls = args.wake and os.environ.get("JARVIS_DESKTOP_STATUS") == "1"
         if args.wake:
+            follow_up_setting.touch(exist_ok=True)
             signal.signal(signal.SIGUSR1, toggle_recording)
-            signal.signal(signal.SIGUSR2, cancel_follow_up)
+            signal.signal(signal.SIGUSR2, interrupt_turn)
             signal.signal(signal.SIGURG, request_follow_up)
-        with overlay(service_controls=service_controls, single_turn=not args.wake) as (update, confirm, show_reply):
+        with local, overlay(service_controls=service_controls, single_turn=not args.wake) as (update, confirm, show_reply):
             if args.wake:
                 wake_loop(WakeDetector(STATE / "wake-models"),
                           lambda: record_turn(follow_up=follow_up_requested),
                           lambda: manual_requested or follow_up_requested,
-                          lambda: record_turn(follow_up=True),
+                          lambda: follow_up_enabled() and record_turn(follow_up=True, automatic=True),
                           on_idle=lambda: update("Idle"))
             elif args.listen:
                 record_turn()
             else:
-                answer(args.prompt, agent, update, lambda: False, confirm, show_reply)
+                respond(args.prompt, agent, local, update, lambda: False, confirm, show_reply)
     except KeyboardInterrupt:
         return
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
