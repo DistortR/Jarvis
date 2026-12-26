@@ -10,7 +10,7 @@ PanelWindow {
     id: window
     visible: true
     implicitWidth: 500
-    implicitHeight: 470
+    implicitHeight: 540
     color: "transparent"
     screen: Quickshell.screens.find(candidate => candidate.name === Hyprland.focusedMonitor?.name)
         ?? Quickshell.screens[0]
@@ -50,9 +50,12 @@ PanelWindow {
             try {
                 window.installed = JSON.parse(stdout.text)
                 const saved = window.installed.settings
-                enabledSwitch.checked = saved.enabled
-                transcription.currentIndex = saved.transcription === "streaming" ? 0 : 1
-                games.text = saved.game_processes.join(", ")
+                listeningSwitch.checked = window.installed.listening
+                if (command[2] === "show" || command[2] === "save") {
+                    enabledSwitch.checked = saved.enabled
+                    transcription.currentIndex = saved.transcription === "streaming" ? 0 : 1
+                    games.text = saved.game_processes.join(", ")
+                }
                 window.ready = true
                 window.status = command[2] === "save" ? "Saved. Applies automatically." : ""
             } catch (error) {
@@ -84,6 +87,23 @@ PanelWindow {
                 text: "Jarvis Settings"
                 font.pixelSize: 25
                 font.bold: true
+            }
+
+            Switch {
+                id: listeningSwitch
+                text: "Listen for “Jarvis”"
+                enabled: window.ready && !process.running
+                onClicked: {
+                    const action = checked ? "listen-on" : "listen-off"
+                    checked = window.installed.listening
+                    window.run(action)
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "Turn off to stop Jarvis and release the microphone."
             }
 
             Label {

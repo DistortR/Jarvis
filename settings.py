@@ -1,10 +1,13 @@
 import argparse
 import json
+import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-STATE = Path(__file__).resolve().parent / ".jarvis"
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / ".jarvis"
+SERVICE = "jarvis.service"
 
 
 MODEL_FILES = {
@@ -78,12 +81,22 @@ class Settings:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("show", "save", "disable"))
+    parser.add_argument("command", choices=("show", "save", "disable", "listen-on", "listen-off"))
     parser.add_argument("data", nargs="?")
     args = parser.parse_args()
 
     settings = Settings.load(STATE)
-    if args.command != "show":
+    if args.command in ("listen-on", "listen-off"):
+        try:
+            if args.command == "listen-on":
+                actions = [("enable", "--now", str(ROOT / SERVICE))]
+            else:
+                actions = [("stop", SERVICE), ("disable", SERVICE)]
+            for action in actions:
+                subprocess.run(["systemctl", "--user", *action], check=True, stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError) as error:
+            parser.exit(1, f"Could not change wake-word listening: {error}\n")
+    elif args.command in ("save", "disable"):
         try:
             settings = Settings.parse(json.loads(args.data)) if args.command == "save" else Settings(
                 False, settings.transcription, settings.backend, settings.game_processes
@@ -92,9 +105,17 @@ def main():
         except (OSError, TypeError, ValueError) as error:
             parser.exit(1, f"{error}\n")
 
+    if args.command == "disable":
+        return
     folder = STATE / "experimental"
     name = selected_model(folder)
+    listening = subprocess.run(
+        ["systemctl", "--user", "is-active", SERVICE], capture_output=True, text=True
+    )
+    if listening.returncode not in (0, 3, 4) or not listening.stdout.strip():
+        parser.exit(1, listening.stderr or "Could not check wake-word listening.\n")
     print(json.dumps({"settings": asdict(settings),
+                      "listening": listening.stdout.strip() == "active",
                       "model": MODEL_LABELS[name],
                       "streaming": (folder / "asr" / "tokens.txt").is_file(),
                       "local": (folder / "bin" / "llama-server").is_file()

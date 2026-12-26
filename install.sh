@@ -73,6 +73,8 @@ fi
 "$python" -B -m unittest -q
 "$python" -B -c 'from pathlib import Path; from wake import WakeDetector; WakeDetector(Path(".jarvis/wake-models"))'
 
+./install-settings-launcher.sh
+
 systemctl --user daemon-reload
 systemctl --user enable "$PWD/jarvis.service"
 if systemctl --user is-active --quiet graphical-session.target jarvis.service; then

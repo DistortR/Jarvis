@@ -205,7 +205,8 @@ PanelWindow {
 
     Process {
         id: openSettings
-        command: ["qs", "-n", "-d", "-p", Quickshell.env("JARVIS_SETTINGS_QML")]
+        command: ["systemd-run", "--user", "--collect", "--quiet", "qs", "-n", "-p",
+            Quickshell.env("JARVIS_SETTINGS_QML")]
     }
 
     Process {

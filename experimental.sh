@@ -4,20 +4,16 @@ set -eu
 cd -P -- "$(dirname -- "$0")"
 root=$PWD
 folder="$root/.jarvis/experimental"
-launcher="${XDG_DATA_HOME:-$HOME/.local/share}/applications/jarvis-settings.desktop"
 
 case "${1:-}" in
     --uninstall)
         if [ "${2:-}" != "--yes" ]; then
-            printf 'Remove experimental models, dependencies and launcher? [y/N] '
+            printf 'Remove experimental models and dependencies? [y/N] '
             read -r decision
             case "$decision" in y|Y|yes) ;; *) exit 0 ;; esac
         fi
         .wake-venv/bin/python -B settings.py disable
         rm -rf -- "$folder"
-        if [ -f "$launcher" ] && grep -Fxq "X-Jarvis-Project=$root" "$launcher"; then
-            rm -- "$launcher"
-        fi
         systemctl --user try-restart jarvis.service
         exit 0
         ;;
@@ -67,24 +63,7 @@ do
 done
 uv pip install --python .wake-venv/bin/python --target "$folder/python" sherpa-onnx==2.0.4
 
-install_launcher() {
-    mkdir -p "$(dirname -- "$launcher")"
-    if [ -e "$launcher" ] && ! grep -Fxq "X-Jarvis-Project=$root" "$launcher"; then
-        printf 'Existing launcher is not owned by this Jarvis project: %s\n' "$launcher" >&2
-        return 1
-    fi
-    cat > "$launcher" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=Jarvis Settings
-Exec=qs -n -p "$root/settings.qml"
-Icon=preferences-system
-Terminal=false
-X-Jarvis-Project=$root
-DESKTOP
-    chmod 644 "$launcher"
-}
-install_launcher
+./install-settings-launcher.sh
 
 commit=7b923e60af99239b876f33c192b736623ab573cf
 if [ ! -x "$folder/bin/llama-server" ] || { [ "$gpu" = ON ] && [ ! -f "$folder/gpu" ]; }; then

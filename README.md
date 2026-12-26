@@ -82,7 +82,9 @@ systemctl --user start jarvis.service   # Resume listening
 journalctl --user -u jarvis.service -n 30 --no-pager
 ```
 
-To turn off startup and stop the listener, run `systemctl --user disable --now jarvis.service`. To enable it again, run `systemctl --user enable --now "$PWD/jarvis.service"` from the Jarvis folder. The unit uses the checkout it is linked to. If you move the folder, disable the old service before moving it, then run the installer from the new checkout.
+Open **Jarvis Settings** from the app launcher and use **Listen for “Jarvis”** to start or stop the wake-word service immediately. The switch also controls whether the listener starts at your next graphical login.
+
+From the terminal, to turn off startup and stop the listener, run `systemctl --user disable --now jarvis.service`. To enable it again, run `systemctl --user enable --now "$PWD/jarvis.service"` from the Jarvis folder. The unit uses the checkout it is linked to. If you move the folder, disable the old service before moving it, then run the installer from the new checkout.
 
 ## Experimental live Jarvis
 
@@ -92,7 +94,7 @@ Run these commands from this Jarvis checkout. The base install stays usable with
 - `./install.sh --experimental-gpu` includes the Vulkan backend. The build needs CMake, a C/C++ compiler and Vulkan development files. Use the GPU switch in Jarvis Settings to run the selected local model.
 - Open **Jarvis Settings** from the app launcher or the overlay. Toggle **Use local Qwen on GPU** and choose voice recognition. If a model is unavailable, Jarvis uses Voxtype or Codex as appropriate.
 - **Switch to Codex while gaming** accepts comma-separated executable names. Jarvis unloads Qwen when a matching process runs and reloads it on the next local request after the game exits.
-- Turn off **Use local Qwen on GPU** for classic Jarvis. Run `./install.sh --uninstall-experimental` to remove the downloaded assets and launcher after confirmation.
+- Turn off **Use local Qwen on GPU** for classic Jarvis. Run `./install.sh --uninstall-experimental` to remove the downloaded assets after confirmation.
 
 The tested default is Qwen3.5‑4B. To restore Qwen3‑4B, set the contents of `.jarvis/experimental/preferred-model` to `qwen3`. Jarvis reloads the selected model on the next local request.
 
