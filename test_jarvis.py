@@ -184,19 +184,22 @@ class WakeTest(unittest.TestCase):
     def test_wake_scores_need_recent_audible_input_and_three_hits(self):
         import numpy
         from collections import deque
-        from wake import WakeDetector, WAKE_MODEL
+        from wake import WAKE_CONTEXT_FRAMES, WAKE_MODEL, WakeDetector
 
         detector = WakeDetector.__new__(WakeDetector)
         detector.numpy = numpy
         detector.model = Mock()
         detector.model.predict.return_value = {WAKE_MODEL: 0.99}
         detector.recent_audio = deque(maxlen=10)
+        detector.unscored = deque(maxlen=WAKE_CONTEXT_FRAMES)
         detector.reset()
         quiet = bytes(2560)
         loud = b"\x00\x04" * 1280
-        self.assertFalse(any(detector.detect(quiet) for _ in range(10)))
+        self.assertFalse(any(detector.detect(quiet) for _ in range(40)))
         self.assertFalse(detector.detect(loud))
+        detector.model.predict.assert_not_called()
         self.assertFalse(detector.detect(loud))
+        self.assertEqual(detector.model.predict.call_count, WAKE_CONTEXT_FRAMES)
         self.assertFalse(detector.detect(quiet))
         self.assertTrue(detector.detect(quiet))
 

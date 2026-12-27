@@ -82,7 +82,7 @@ systemctl --user start jarvis.service   # Resume listening
 journalctl --user -u jarvis.service -n 30 --no-pager
 ```
 
-Open **Jarvis Settings** from the app launcher and use **Listen for “Jarvis”** to start or stop the wake-word service immediately. The switch also controls whether the listener starts at your next graphical login.
+Open **Jarvis Settings** from the app launcher and use the **Power** switch to start or stop Jarvis immediately. Off closes it completely, including the microphone and Shift+F1. The switch also controls whether Jarvis starts at your next graphical login.
 
 From the terminal, to turn off startup and stop the listener, run `systemctl --user disable --now jarvis.service`. To enable it again, run `systemctl --user enable --now "$PWD/jarvis.service"` from the Jarvis folder. The unit uses the checkout it is linked to. If you move the folder, disable the old service before moving it, then run the installer from the new checkout.
 

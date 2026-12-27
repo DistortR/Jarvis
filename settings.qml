@@ -91,7 +91,7 @@ PanelWindow {
 
             Switch {
                 id: listeningSwitch
-                text: "Listen for “Jarvis”"
+                text: checked ? "Power: ON" : "Power: OFF"
                 enabled: window.ready && !process.running
                 onClicked: {
                     const action = checked ? "listen-on" : "listen-off"
@@ -103,7 +103,7 @@ PanelWindow {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "Turn off to stop Jarvis and release the microphone."
+                text: "Off closes Jarvis completely: no microphone, no Shift+F1, and no start at login."
             }
 
             Label {
